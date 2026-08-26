@@ -4,6 +4,7 @@ namespace Drupal\locale;
 
 use Drupal\Component\Datetime\TimeInterface;
 use Drupal\Core\Batch\BatchBuilder;
+use Drupal\Core\Config\ConfigFactoryInterface;
 use Drupal\Core\Extension\ModuleExtensionList;
 use Drupal\Core\State\StateInterface;
 use Drupal\Core\StringTranslation\StringTranslationTrait;
@@ -25,6 +26,8 @@ class LocaleFetch {
     protected readonly StateInterface $state,
     protected readonly TimeInterface $time,
     protected readonly LocaleImportBatch $localeImportBatch,
+    protected readonly ConfigFactoryInterface $configFactory,
+    protected readonly LocaleLanguages $localeLanguages,
   ) {}
 
   /**
@@ -44,7 +47,7 @@ class LocaleFetch {
    */
   public function buildUpdateBatch(array $projects = [], array $langcodes = [], array $options = []): array {
     $projects = $projects ?: array_keys($this->localeProjectRepository->getAll());
-    $langcodes = $langcodes ?: array_keys(locale_translatable_language_list());
+    $langcodes = $langcodes ?: array_keys($this->localeLanguages->getTranslatableLanguages());
     $status_options = $options;
     $status_options['finish_feedback'] = FALSE;
 
@@ -80,7 +83,7 @@ class LocaleFetch {
    */
   public function buildFetchBatch(array $projects = [], array $langcodes = [], array $options = []): array {
     $projects = $projects ?: array_keys($this->localeProjectRepository->getAll());
-    $langcodes = $langcodes ?: array_keys(locale_translatable_language_list());
+    $langcodes = $langcodes ?: array_keys($this->localeLanguages->getTranslatableLanguages());
 
     $batch_builder = (new BatchBuilder())
       ->setTitle($this->t('Updating translations.'))
@@ -110,10 +113,11 @@ class LocaleFetch {
    */
   protected function getFetchOperations(array $projects, array $langcodes, array $options): array {
     $operations = [];
+    $useRemote = $this->configFactory->get('locale.settings')->get('translation.use_source') == LOCALE_TRANSLATION_USE_SOURCE_REMOTE_AND_LOCAL;
 
     foreach ($projects as $project) {
       foreach ($langcodes as $langcode) {
-        if (locale_translation_use_remote_source()) {
+        if ($useRemote) {
           $operations[] = [self::class . ':batchDownload', [$project, $langcode]];
         }
         $operations[] = [self::class . ':batchImport', [$project, $langcode, $options]];
@@ -167,6 +171,9 @@ class LocaleFetch {
    */
   public function batchDownload(string $project, string $langcode, array|\ArrayAccess &$context): void {
     $source = $this->localeSource->loadSource($project, $langcode);
+    if (!$source) {
+      return;
+    }
     if (isset($source->type) && $source->type == LOCALE_TRANSLATION_REMOTE) {
       if ($file = $this->localeFileManager->downloadTranslationSource($source->files[LOCALE_TRANSLATION_REMOTE], 'translations://')) {
         $context['message'] = $this->t('Downloaded %langcode translation for %project.', [
@@ -201,6 +208,10 @@ class LocaleFetch {
    */
   public function batchImport(string $project, string $langcode, array $options, array|\ArrayAccess &$context): void {
     $source = $this->localeSource->loadSource($project, $langcode);
+    if (!$source) {
+      $context['finished'] = 1;
+      return;
+    }
     if ($source->type == LOCALE_TRANSLATION_REMOTE || $source->type == LOCALE_TRANSLATION_LOCAL) {
       $file = $source->files[LOCALE_TRANSLATION_LOCAL];
       $options += [
@@ -278,6 +289,9 @@ class LocaleFetch {
     }
 
     $source = $this->localeSource->loadSource($project, $langcode);
+    if (!$source) {
+      return;
+    }
     if ($locale_project->version == $source->version) {
       return;
     }
@@ -311,9 +325,12 @@ class LocaleFetch {
     $failure = $checked = FALSE;
     $options += [
       'finish_feedback' => TRUE,
-      'use_remote' => locale_translation_use_remote_source(),
+      'use_remote' => $this->configFactory->get('locale.settings')->get('translation.use_source') == LOCALE_TRANSLATION_USE_SOURCE_REMOTE_AND_LOCAL,
     ];
     $source = $this->localeSource->loadSource($project, $langcode);
+    if (!$source) {
+      return;
+    }
 
     // Check the status of local translation files.
     if (isset($source->files[LOCALE_TRANSLATION_LOCAL])) {
