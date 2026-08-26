@@ -209,6 +209,7 @@ class LocaleFetch {
   public function batchImport(string $project, string $langcode, array $options, array|\ArrayAccess &$context): void {
     $source = $this->localeSource->loadSource($project, $langcode);
     if (!$source) {
+      $context['finished'] = 1;
       return;
     }
     if ($source->type == LOCALE_TRANSLATION_REMOTE || $source->type == LOCALE_TRANSLATION_LOCAL) {
